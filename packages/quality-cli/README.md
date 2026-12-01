@@ -6,6 +6,11 @@ human, JSON, or SARIF output.
 
 ## Installation
 
+Use Node 24 or later, Node 22.13+ on the 22.x line, or Node 20.19+ on the
+20.x line. These are the [ESLint 10 runtime requirements][eslint-node]. If
+the CLI uses the target project's local ESLint or Knip, check those tools'
+Node requirements too.
+
 Run it without installing:
 
 ```bash
@@ -138,3 +143,5 @@ Run only ESLint over source and tests:
 ```bash
 npx llm-core-quality ci --engine eslint src tests
 ```
+
+[eslint-node]: https://eslint.org/docs/latest/use/getting-started#prerequisites

@@ -4,6 +4,11 @@ MCP stdio server for just-in-time guidance from `eslint-plugin-llm-core`.
 
 ## Installation
 
+Use Node 24 or later, Node 22.13+ on the 22.x line, or Node 20.19+ on the
+20.x line. These are the [ESLint 10 runtime requirements][eslint-node].
+Check which Node installation the MCP client uses to launch `npx`. A desktop
+client may inherit a different `PATH` than your interactive terminal.
+
 Most MCP clients should launch the server with `npx`:
 
 ```bash
@@ -246,3 +251,5 @@ npx -y eslint-plugin-llm-core-mcp
 specific compatible `eslint-plugin-llm-core` version. Changes that affect MCP
 behavior and plugin rule metadata together should add changeset entries for both
 packages when compatibility depends on releasing them together.
+
+[eslint-node]: https://eslint.org/docs/latest/use/getting-started#prerequisites

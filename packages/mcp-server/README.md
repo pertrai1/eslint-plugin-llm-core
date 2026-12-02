@@ -134,13 +134,20 @@ Input:
 {}
 ```
 
-Optional explicit config:
+Optional explicit config (must resolve to a file within the project root;
+paths or symlinks outside the project root are rejected):
 
 ```json
 {
   "configPath": "eslint.config.mjs"
 }
 ```
+
+The tool is annotated read-only and declares an output schema returning
+`structuredContent` with `{ content, scopeCounts }` alongside the markdown text
+block and `_meta.scopeCounts`. When no ESLint config is discoverable or an
+explicit `configPath` is invalid or outside the project root, the tool returns
+an error result (`isError: true`) explaining what to do instead of throwing.
 
 ## Resources
 

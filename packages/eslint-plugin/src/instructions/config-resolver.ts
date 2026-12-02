@@ -24,7 +24,10 @@ const VIRTUAL_FILE_SAMPLES: VirtualFileSample[] = [
   { fileName: "__virtual__.tsx", scope: "typescript" },
 ];
 
-type FlatESLint = new (options?: { overrideConfigFile?: string }) => {
+type FlatESLint = new (options?: {
+  cwd?: string;
+  overrideConfigFile?: string;
+}) => {
   calculateConfigForFile(
     filePath: string,
   ): Promise<{ rules?: Record<string, unknown> }>;
@@ -161,21 +164,27 @@ export function interpolateInstruction(
 
 export async function resolveActiveRules(
   configPath?: string,
+  cwd?: string,
 ): Promise<ResolvedRule[]> {
   // ESLint types do not expose the flat-config overload; cast is safe at runtime
   const loadFlatESLint = loadESLint as unknown as (options: {
     useFlatConfig: boolean;
   }) => Promise<FlatESLint>;
   const ESLint = await loadFlatESLint({ useFlatConfig: true });
-  const eslint = configPath
-    ? new ESLint({ overrideConfigFile: configPath })
-    : new ESLint({});
-  const cwd = process.cwd();
+  const eslintOptions: { cwd?: string; overrideConfigFile?: string } = {};
+  if (cwd) {
+    eslintOptions.cwd = cwd;
+  }
+  if (configPath) {
+    eslintOptions.overrideConfigFile = configPath;
+  }
+  const eslint = new ESLint(eslintOptions);
+  const effectiveCwd = cwd ?? process.cwd();
 
   const sampledConfigs = await Promise.all(
     VIRTUAL_FILE_SAMPLES.map(async (sample) => {
       const config = await eslint.calculateConfigForFile(
-        path.join(cwd, sample.fileName),
+        path.join(effectiveCwd, sample.fileName),
       );
 
       return {

@@ -16,6 +16,8 @@ vi.mock("../../src/instructions/config-resolver", () => ({
   ]),
 }));
 
+import { resolveActiveRules } from "../../src/instructions/config-resolver";
+
 describe("generateInstructions", () => {
   it("groups JavaScript-only rules in the public result", async () => {
     await expect(generateInstructions()).resolves.toMatchObject({
@@ -27,5 +29,17 @@ describe("generateInstructions", () => {
         },
       ],
     });
+  });
+
+  it("forwards configPath and cwd to resolveActiveRules", async () => {
+    await generateInstructions({
+      configPath: "/tmp/project/eslint.config.mjs",
+      cwd: "/tmp/project",
+    });
+
+    expect(resolveActiveRules).toHaveBeenCalledWith(
+      "/tmp/project/eslint.config.mjs",
+      "/tmp/project",
+    );
   });
 });

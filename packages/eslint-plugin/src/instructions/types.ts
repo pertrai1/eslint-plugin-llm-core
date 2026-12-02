@@ -26,4 +26,5 @@ export interface GenerateInstructionsResult {
 
 export interface GenerateInstructionsOptions {
   configPath?: string;
+  cwd?: string;
 }

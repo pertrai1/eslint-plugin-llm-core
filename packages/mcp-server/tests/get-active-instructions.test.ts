@@ -7,21 +7,17 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import path from "node:path";
+import path, { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it, expect, afterEach } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import {
-  makeTestServer,
-  type MakeTestServerOptions,
-} from "./helpers/make-test-server.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerGetActiveInstructions } from "../src/tools/get-active-instructions.js";
 
-/**
- * Integration tests for the get_active_instructions tool.
- * Drives the tool over an in-memory transport per Assumption A2.
- */
-
+const FIXTURE_ROOT = fileURLToPath(
+  new URL("./fixtures/project-with-config/", import.meta.url),
+);
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../..",
@@ -41,7 +37,7 @@ interface ToolCallResult {
   };
   structuredContent?: {
     content: string;
-    scopeCounts: {
+    scopeCounts?: {
       allFilesRules: number;
       javascriptRules: number;
       typescriptRules: number;
@@ -63,61 +59,38 @@ describe("get_active_instructions tool", () => {
   const clients: Client[] = [];
 
   afterEach(async () => {
-    await Promise.all(clients.map((c) => c.close().catch(() => {})));
+    await Promise.all(clients.map((client) => client.close()));
     clients.length = 0;
   });
 
-  async function connectClient(
-    options?: MakeTestServerOptions,
-  ): Promise<Client> {
+  async function connect(projectRoot?: string): Promise<Client> {
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test-client", version: "0.0.0" });
     clients.push(client);
-
-    const server = await makeTestServer(options);
+    const server = new McpServer({ name: "test-server", version: "0.0.0" });
+    registerGetActiveInstructions(server, projectRoot);
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     return client;
   }
 
-  it("returns non-empty markdown content", async () => {
-    const client = await connectClient();
-
+  it("preserves the no-path markdown and scope counts but labels its overview approximate", async () => {
+    const client = await connect();
     const result = (await client.callTool({
       name: "get_active_instructions",
       arguments: {},
     })) as ToolCallResult;
 
     expect(result.isError).not.toBe(true);
-    expect(result.content).toHaveLength(1);
-    const text = result.content[0].text;
-    expect(typeof text).toBe("string");
-    expect(text.length).toBeGreaterThan(0);
-  });
-
-  it("response includes rule scope counts in the text", async () => {
-    const client = await connectClient();
-
-    const result = (await client.callTool({
-      name: "get_active_instructions",
-      arguments: {},
-    })) as ToolCallResult;
-
-    const text = result.content[0].text;
-    expect(text).toMatch(
-      /allFilesRules|javascriptRules|typescriptRules|rules/i,
-    );
-  });
-
-  it("response includes rule scope counts as metadata and structuredContent", async () => {
-    const client = await connectClient();
-
-    const result = (await client.callTool({
-      name: "get_active_instructions",
-      arguments: {},
-    })) as ToolCallResult;
-
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringMatching(
+          /# Coding Guidelines[\s\S]*approximate[\s\S]*scope counts:/i,
+        ),
+      },
+    ]);
     expect(result._meta?.scopeCounts).toEqual({
       allFilesRules: expect.any(Number),
       javascriptRules: expect.any(Number),
@@ -130,7 +103,7 @@ describe("get_active_instructions tool", () => {
   });
 
   it("declares read-only annotations and publishes an output schema", async () => {
-    const client = await connectClient();
+    const client = await connect();
     const { tools } = await client.listTools();
     const tool = tools.find(
       (entry) => entry.name === "get_active_instructions",
@@ -158,6 +131,24 @@ describe("get_active_instructions tool", () => {
     });
   });
 
+  it("still accepts an explicit configPath for the approximate overview", async () => {
+    const client = await connect();
+    const result = (await client.callTool({
+      name: "get_active_instructions",
+      arguments: { configPath: join(FIXTURE_ROOT, "eslint.config.js") },
+    })) as ToolCallResult;
+
+    expect(result.isError).not.toBe(true);
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringContaining("Approximate overview") },
+    ]);
+    expect(result._meta?.scopeCounts).toEqual({
+      allFilesRules: 0,
+      javascriptRules: 0,
+      typescriptRules: 0,
+    });
+  });
+
   it("loads an explicit configPath inside projectRoot (relative and absolute)", async () => {
     const projectDir = await mkdtemp(
       path.join(tmpdir(), "llmcore-mcp-instructions-valid-"),
@@ -179,7 +170,7 @@ describe("get_active_instructions tool", () => {
         ].join("\n"),
       );
 
-      const client = await connectClient({ projectRoot: projectDir });
+      const client = await connect(projectDir);
 
       for (const configPath of ["eslint.custom.mjs", configFile]) {
         const result = (await client.callTool({
@@ -209,6 +200,61 @@ describe("get_active_instructions tool", () => {
     }
   });
 
+  it.each([
+    ["configurable/default/fn.ts", 2, 5],
+    ["configurable/explicit/fn.ts", 1, 1],
+  ])(
+    "reports only the effective instructions for %s",
+    async (filePath, max, constructors) => {
+      const client = await connect(FIXTURE_ROOT);
+      const result = (await client.callTool({
+        name: "get_active_instructions",
+        arguments: { path: filePath },
+      })) as ToolCallResult;
+
+      const expectedText = `# Active lint instructions for \`${filePath}\`\n\n- Limit function parameters to ${max} (constructors: ${constructors}) — use object parameter patterns`;
+      expect(result.isError).not.toBe(true);
+      expect(result.content).toEqual([{ type: "text", text: expectedText }]);
+      expect(result.structuredContent).toEqual({ content: expectedText });
+    },
+  );
+
+  it("reports when an existing file has no llm-core rules enabled", async () => {
+    const client = await connect(FIXTURE_ROOT);
+    const result = (await client.callTool({
+      name: "get_active_instructions",
+      arguments: { path: "precedence/empty-catch.ts" },
+    })) as ToolCallResult;
+
+    expect(result.isError).not.toBe(true);
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining("No llm-core rules are enabled"),
+      },
+    ]);
+  });
+
+  it.each([
+    [{ path: "configurable" }, "existing file"],
+    [{ path: "not-here.ts" }, "existing file"],
+    [{ path: "src/bad.ts", configPath: "eslint.config.js" }, "not both"],
+  ])(
+    "explains an invalid file-specific request: %j",
+    async (args, explanation) => {
+      const client = await connect(FIXTURE_ROOT);
+      const result = (await client.callTool({
+        name: "get_active_instructions",
+        arguments: args,
+      })) as ToolCallResult;
+
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([
+        { type: "text", text: expect.stringContaining(explanation) },
+      ]);
+    },
+  );
+
   describe("configPath sandboxing", () => {
     it("rejects a relative path escaping projectRoot without executing it", async () => {
       const baseDir = await mkdtemp(
@@ -229,7 +275,7 @@ describe("get_active_instructions tool", () => {
           ].join("\n"),
         );
 
-        const client = await connectClient({ projectRoot: projectDir });
+        const client = await connect(projectDir);
         const result = (await client.callTool({
           name: "get_active_instructions",
           arguments: { configPath: "../outside.config.mjs" },
@@ -262,7 +308,7 @@ describe("get_active_instructions tool", () => {
           ].join("\n"),
         );
 
-        const client = await connectClient({ projectRoot: projectDir });
+        const client = await connect(projectDir);
         const result = (await client.callTool({
           name: "get_active_instructions",
           arguments: { configPath: outsideConfig },
@@ -297,7 +343,7 @@ describe("get_active_instructions tool", () => {
         );
         await symlink(outsideConfig, linkInsideProject);
 
-        const client = await connectClient({ projectRoot: projectDir });
+        const client = await connect(projectDir);
         const result = (await client.callTool({
           name: "get_active_instructions",
           arguments: { configPath: "eslint.config.mjs" },
@@ -314,7 +360,7 @@ describe("get_active_instructions tool", () => {
 
   describe("invalid inputs and missing config handling", () => {
     it("rejects an empty or whitespace-only configPath", async () => {
-      const client = await connectClient();
+      const client = await connect();
 
       for (const configPath of ["", "   "]) {
         const result = (await client.callTool({
@@ -332,7 +378,7 @@ describe("get_active_instructions tool", () => {
       );
 
       try {
-        const client = await connectClient({ projectRoot: projectDir });
+        const client = await connect(projectDir);
         const result = (await client.callTool({
           name: "get_active_instructions",
           arguments: { configPath: "does-not-exist.mjs" },
@@ -354,7 +400,7 @@ describe("get_active_instructions tool", () => {
         const subDir = path.join(projectDir, "configs");
         await mkdir(subDir);
 
-        const client = await connectClient({ projectRoot: projectDir });
+        const client = await connect(projectDir);
         const result = (await client.callTool({
           name: "get_active_instructions",
           arguments: { configPath: "configs" },
@@ -373,7 +419,7 @@ describe("get_active_instructions tool", () => {
       );
 
       try {
-        const client = await connectClient({ projectRoot: projectDir });
+        const client = await connect(projectDir);
         const result = (await client.callTool({
           name: "get_active_instructions",
           arguments: {},

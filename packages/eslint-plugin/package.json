@@ -1,6 +1,6 @@
 {
   "name": "eslint-plugin-llm-core",
-  "version": "0.37.7",
+  "version": "0.37.8",
   "description": "ESLint rules that catch the patterns LLM agents get wrong — and teach them to self-correct",
   "license": "MIT",
   "author": "Rob Simpson <rsimpson2@me.com>",
@@ -71,7 +71,7 @@
     "update:eslint-docs": "eslint-doc-generator --config-emoji all,🌐 --config-emoji best-practices,🏆 --config-emoji complexity,🧮 --config-emoji hygiene,🧹 --config-emoji recommended,✅ --config-emoji style,🎨 --config-emoji typescript,⌨️ --ignore-config bestPractices && prettier --write README.md \"docs/rules/**/*.md\""
   },
   "peerDependencies": {
-    "@typescript-eslint/utils": "^8.72.2",
+    "@typescript-eslint/utils": "^8.74.0",
     "eslint": "^10.11.0"
   },
   "devDependencies": {
@@ -80,10 +80,10 @@
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.2",
     "@types/node": "^26.6.6",
-    "@typescript-eslint/parser": "^8.72.2",
-    "@typescript-eslint/rule-tester": "^8.72.2",
-    "@typescript-eslint/utils": "^8.72.2",
-    "@vitest/coverage-v8": "^5.1.0",
+    "@typescript-eslint/parser": "^8.74.0",
+    "@typescript-eslint/rule-tester": "^8.74.0",
+    "@typescript-eslint/utils": "^8.74.0",
+    "@vitest/coverage-v8": "^5.1.1",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.0.0",
     "eslint-doc-generator": "^3.7.1",
@@ -93,7 +93,7 @@
     "prettier": "^3.10.1",
     "tsx": "^4.23.15",
     "typescript": "^6.0.2",
-    "typescript-eslint": "^8.72.2",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^5.0.5"
   }
 }

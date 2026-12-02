@@ -32,9 +32,9 @@ Do not modify `lint_file`, resources, or unrelated plugin rules.
 
 ### Requirement 2: `get_active_instructions` sandboxes `configPath` to `projectRoot`
 
-`registerGetActiveInstructions(server, options?)` SHALL accept `{ projectRoot?: string }` (defaulting to `path.resolve(process.cwd())`). When `configPath` is provided:
+`registerGetActiveInstructions(server, projectRoot = process.cwd())` SHALL sandbox explicit `configPath` inputs (used in overview mode) to `projectRoot`. When `configPath` is provided:
 
-1. `configPath` MUST be a non-empty string after trimming (`z.string().trim().min(1).optional()`).
+1. `configPath` MUST be non-empty after trimming.
 2. The resolved path MUST lie within `projectRoot`.
 3. The path MUST exist and be a regular file (not missing, not a directory).
 4. Its canonical `realpath` MUST lie within the canonical `realpath` of `projectRoot` (blocking symlinks escaping the workspace; fail closed if `realpath` fails).
@@ -67,8 +67,8 @@ Do not modify `lint_file`, resources, or unrelated plugin rules.
 ### Requirement 3: Tool metadata, output schema, and error handling
 
 - `get_active_instructions` SHALL declare read-only `annotations` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`).
-- `get_active_instructions` SHALL declare an `outputSchema` with `{ content: string, scopeCounts: { allFilesRules, javascriptRules, typescriptRules } }` and return matching `structuredContent` on success, while preserving existing `content[0].text` and `_meta.scopeCounts` for backwards compatibility.
-- When no ESLint config is discoverable in `projectRoot` (with `configPath` omitted), the tool SHALL return `{ isError: true }` with actionable setup instructions rather than throwing an uncaught error.
+- `get_active_instructions` SHALL declare an `outputSchema` with `{ content: string, scopeCounts?: { allFilesRules, javascriptRules, typescriptRules } }` and return matching `structuredContent` on success (including `scopeCounts` in overview mode and preserving existing `content[0].text` and `_meta.scopeCounts`).
+- When no ESLint config is discoverable in `projectRoot`, the tool SHALL return `{ isError: true }` with actionable setup instructions rather than throwing an uncaught error.
 
 ## Compatibility
 

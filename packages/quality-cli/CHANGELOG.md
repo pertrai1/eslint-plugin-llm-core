@@ -1,5 +1,12 @@
 # llm-core-quality
 
+## 0.1.16
+
+### Patch Changes
+
+- Updated dependencies [49ed4f5]
+  - eslint-plugin-llm-core@0.38.0
+
 ## 0.1.15
 
 ### Patch Changes

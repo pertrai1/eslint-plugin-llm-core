@@ -310,4 +310,70 @@ describe("resolveActiveRules", () => {
       path.join(process.cwd(), "__virtual__.cjs"),
     );
   });
+
+  it("passes cwd to ESLint and probes virtual files under cwd when provided", async () => {
+    mockVirtualFileConfigs({
+      ts: {
+        "llm-core/no-empty-catch": "error",
+      },
+    });
+
+    const { resolveActiveRules } =
+      await import("../../src/instructions/config-resolver");
+
+    const customCwd = "/tmp/custom-project";
+    await expect(
+      resolveActiveRules("/tmp/custom-project/eslint.config.mjs", customCwd),
+    ).resolves.toEqual([
+      {
+        name: "no-empty-catch",
+        instruction:
+          "Never leave catch blocks empty — handle, rethrow, or log the error",
+        scope: "typescript-only",
+      },
+    ]);
+
+    expect(ESLintConstructor).toHaveBeenCalledWith({
+      cwd: customCwd,
+      overrideConfigFile: "/tmp/custom-project/eslint.config.mjs",
+    });
+    expect(calculateConfigForFile).toHaveBeenNthCalledWith(
+      1,
+      path.join(customCwd, "__virtual__.js"),
+    );
+    expect(calculateConfigForFile).toHaveBeenNthCalledWith(
+      5,
+      path.join(customCwd, "__virtual__.ts"),
+    );
+  });
+
+  it("passes cwd without overrideConfigFile when configPath is omitted", async () => {
+    mockVirtualFileConfigs({
+      js: {
+        "llm-core/no-empty-catch": "error",
+      },
+      ts: {
+        "llm-core/no-empty-catch": "error",
+      },
+    });
+
+    const { resolveActiveRules } =
+      await import("../../src/instructions/config-resolver");
+
+    const customCwd = "/tmp/custom-project-auto";
+    await expect(resolveActiveRules(undefined, customCwd)).resolves.toEqual([
+      {
+        name: "no-empty-catch",
+        instruction:
+          "Never leave catch blocks empty — handle, rethrow, or log the error",
+        scope: "all",
+      },
+    ]);
+
+    expect(ESLintConstructor).toHaveBeenCalledWith({ cwd: customCwd });
+    expect(calculateConfigForFile).toHaveBeenNthCalledWith(
+      1,
+      path.join(customCwd, "__virtual__.js"),
+    );
+  });
 });

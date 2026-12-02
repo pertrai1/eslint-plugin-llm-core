@@ -18,11 +18,13 @@ export type MakeTestServerOptions = LintFileOptions;
  * Kept as an async factory so each test gets an isolated server instance.
  */
 export async function makeTestServer(
-  lintFileOptions?: MakeTestServerOptions,
+  options?: MakeTestServerOptions,
 ): Promise<McpServer> {
   const server = new McpServer({ name: "test-server", version: "0.0.0" });
-  registerGetActiveInstructions(server);
-  registerLintFile(server, lintFileOptions);
+  registerGetActiveInstructions(server, {
+    projectRoot: options?.projectRoot,
+  });
+  registerLintFile(server, options);
   registerRuleResources(server);
   return server;
 }

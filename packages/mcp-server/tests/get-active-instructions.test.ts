@@ -200,6 +200,51 @@ describe("get_active_instructions tool", () => {
     }
   });
 
+  it("allows in-root configPath names starting with two dots", async () => {
+    const projectDir = await mkdtemp(
+      path.join(tmpdir(), "llmcore-mcp-instructions-dotdot-"),
+    );
+
+    try {
+      const configDir = path.join(projectDir, "..configs");
+      const configFile = path.join(configDir, "eslint.config.mjs");
+      await mkdir(configDir);
+      await writeFile(
+        configFile,
+        [
+          `import plugin from ${JSON.stringify(PLUGIN_DIST_URL)};`,
+          "export default [",
+          "  {",
+          '    files: ["**/*.ts", "**/*.js"],',
+          '    plugins: { "llm-core": plugin },',
+          '    rules: { "llm-core/no-empty-catch": "error" },',
+          "  },",
+          "];",
+        ].join("\n"),
+      );
+
+      const client = await connect(projectDir);
+      const result = (await client.callTool({
+        name: "get_active_instructions",
+        arguments: { configPath: "..configs/eslint.config.mjs" },
+      })) as ToolCallResult;
+
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual({
+        content: expect.stringContaining(
+          "Never leave catch blocks empty — handle, rethrow, or log the error",
+        ),
+        scopeCounts: {
+          allFilesRules: 1,
+          javascriptRules: 0,
+          typescriptRules: 0,
+        },
+      });
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["configurable/default/fn.ts", 2, 5],
     ["configurable/explicit/fn.ts", 1, 1],

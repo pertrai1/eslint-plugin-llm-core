@@ -79,6 +79,8 @@ Result (`structuredContent`, also sent as compact JSON in the first text block):
       "filePath": "src/index.ts",
       "line": 3,
       "column": 5,
+      "endLine": 3,
+      "endColumn": 7,
       "ruleId": "llm-core/no-empty-catch",
       "severity": 2,
       "message": "Empty catch block silently swallows errors — choose an explicit outcome.",
@@ -142,8 +144,11 @@ code units is omitted, never truncated; `omittedSuggestionCount` records omitted
 suggestions for that violation. Suggestions are off by default.
 
 Directory targets are capped to prevent broad accidental scans. When a directory
-is over the cap, or no ESLint config is found and fallback is off, the tool
-returns an error result explaining what to do instead of a lint result.
+is over the cap, `path` is empty or does not exist, no ESLint config is found
+and fallback is off, or ESLint fails to load the project config, the tool
+returns an error result (`isError: true`) explaining what to do instead of a
+lint result. The server reuses its ESLint instance across calls and reloads it
+automatically when the project's flat config or `tsconfig.json` changes.
 
 Files that could not be fully linted are reported rather than treated as clean.
 A file with a parse error, or one ESLint ignores or has no configuration for,

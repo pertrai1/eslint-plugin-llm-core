@@ -58,6 +58,16 @@ const NO_CONFIG_MESSAGE = [
   'enable read-only fallback findings labeled with source: "fallback".',
 ].join("\n");
 
+// Official ESLint v9/v10 flat config filenames in ESLint's discovery order.
+const FLAT_CONFIG_FILENAMES = [
+  "eslint.config.js",
+  "eslint.config.mjs",
+  "eslint.config.cjs",
+  "eslint.config.ts",
+  "eslint.config.mts",
+  "eslint.config.cts",
+];
+
 function isNoConfigError(error: unknown): boolean {
   const maybeEslintError = error as { messageTemplate?: unknown };
 
@@ -72,9 +82,89 @@ function isNoConfigError(error: unknown): boolean {
 function isWithinRoot(absoluteTarget: string, root: string): boolean {
   const relative = path.relative(root, absoluteTarget);
   return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
   );
+}
+
+async function statSignature(filePath: string): Promise<string | undefined> {
+  const info = await stat(filePath, { bigint: true }).catch(() => null);
+  if (!info || !info.isFile()) {
+    return undefined;
+  }
+  return `${filePath}:${info.ino}:${info.size}:${info.mtimeNs}`;
+}
+
+async function findNearestFlatConfigSignature(
+  startDir: string,
+): Promise<string> {
+  let current = startDir;
+
+  while (true) {
+    for (const filename of FLAT_CONFIG_FILENAMES) {
+      const signature = await statSignature(path.join(current, filename));
+      if (signature !== undefined) {
+        return signature;
+      }
+    }
+
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return "none";
+    }
+    current = parent;
+  }
+}
+
+async function computeConfigSignature(projectRoot: string): Promise<string> {
+  const [configSig, tsconfigSig] = await Promise.all([
+    findNearestFlatConfigSignature(projectRoot),
+    statSignature(path.join(projectRoot, "tsconfig.json")),
+  ]);
+  return `${configSig}|${tsconfigSig ?? "none"}`;
+}
+
+export interface CachedESLintLoader<TInstance> {
+  get(): Promise<TInstance>;
+  invalidate(): void;
+}
+
+/**
+ * Reuses a single ESLint instance while the active flat config file and
+ * project tsconfig.json remain unchanged on disk, invalidating automatically
+ * whenever a config file is created, edited, or removed.
+ */
+export function createCachedESLintLoader<TInstance>(
+  projectRoot: string,
+  createInstance: (cwd: string) => Promise<TInstance>,
+): CachedESLintLoader<TInstance> {
+  let cached: { signature: string; promise: Promise<TInstance> } | undefined;
+
+  return {
+    async get(): Promise<TInstance> {
+      const signature = await computeConfigSignature(projectRoot);
+      if (cached && cached.signature === signature) {
+        return cached.promise;
+      }
+      const entry = {
+        signature,
+        promise: createInstance(projectRoot),
+      };
+      cached = entry;
+      try {
+        return await entry.promise;
+      } catch (error) {
+        if (cached === entry) {
+          cached = undefined;
+        }
+        throw error;
+      }
+    },
+    invalidate(): void {
+      cached = undefined;
+    },
+  };
 }
 
 /**
@@ -143,6 +233,8 @@ interface LintViolation {
   filePath: string;
   line: number;
   column: number;
+  endLine?: number;
+  endColumn?: number;
   ruleId: string;
   severity: number;
   /** The first paragraph of the rule message: what is wrong here. */
@@ -190,6 +282,8 @@ interface FlatLintMessage {
   ruleId: string | null;
   line?: number;
   column?: number;
+  endLine?: number;
+  endColumn?: number;
   severity: number;
   message: string;
   fatal?: boolean;
@@ -255,6 +349,8 @@ const outputSchema = {
       filePath: z.string().describe("Path relative to the project root"),
       line: z.number().int(),
       column: z.number().int(),
+      endLine: z.number().int().optional(),
+      endColumn: z.number().int().optional(),
       ruleId: z.string(),
       severity: z.number().int(),
       message: z.string().describe("What is wrong at this location"),
@@ -555,6 +651,12 @@ async function toLintReport(
         filePath,
         line: lintMessage.line ?? 0,
         column: lintMessage.column ?? 0,
+        ...(lintMessage.endLine === undefined
+          ? {}
+          : { endLine: lintMessage.endLine }),
+        ...(lintMessage.endColumn === undefined
+          ? {}
+          : { endColumn: lintMessage.endColumn }),
         ruleId,
         severity: lintMessage.severity,
         message,
@@ -734,6 +836,16 @@ export function registerLintFile(
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const maxViolations = options.maxViolations ?? DEFAULT_MAX_VIOLATIONS;
   const fallbackEnabled = options.fallbackEnabled === true;
+  const projectEslintLoader = createCachedESLintLoader(
+    projectRoot,
+    createFlatESLint,
+  );
+  let fallbackEslintPromise: Promise<FlatESLintInstance> | undefined;
+
+  function getFallbackESLint(): Promise<FlatESLintInstance> {
+    fallbackEslintPromise ??= createFallbackESLint(projectRoot);
+    return fallbackEslintPromise;
+  }
 
   server.registerTool(
     "lint_file",
@@ -762,6 +874,20 @@ export function registerLintFile(
       },
     },
     async ({ path: targetPath, includeSuggestions = false }) => {
+      if (targetPath.trim().length === 0) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text:
+                "Refusing to lint: path must be a non-empty file or directory " +
+                `path within the project root (${projectRoot}).`,
+            },
+          ],
+        };
+      }
+
       const reportOptions = { maxViolations, includeSuggestions };
       const absoluteTarget = path.resolve(projectRoot, targetPath);
       const realProjectRoot = await realpath(projectRoot).catch(
@@ -783,11 +909,23 @@ export function registerLintFile(
       }
 
       const targetStat = await stat(absoluteTarget).catch(() => null);
-      const realTarget = targetStat
-        ? await realpath(absoluteTarget).catch(() => absoluteTarget)
-        : absoluteTarget;
+      if (!targetStat) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text:
+                `Target path "${targetPath}" was not found within the ` +
+                `project root (${projectRoot}).`,
+            },
+          ],
+        };
+      }
 
-      if (targetStat && !isWithinRoot(realTarget, realProjectRoot)) {
+      const realTarget = await realpath(absoluteTarget).catch(() => null);
+
+      if (!realTarget || !isWithinRoot(realTarget, realProjectRoot)) {
         return {
           isError: true,
           content: [
@@ -801,7 +939,7 @@ export function registerLintFile(
         };
       }
 
-      if (targetStat?.isDirectory()) {
+      if (targetStat.isDirectory()) {
         const fileCount = await countSourceFiles(realTarget, maxFiles);
         if (fileCount > maxFiles) {
           return {
@@ -819,26 +957,44 @@ export function registerLintFile(
         }
       }
 
-      const eslint = await createFlatESLint(projectRoot);
-
+      let eslint: FlatESLintInstance;
       let results: FlatLintResult[];
       try {
+        eslint = await projectEslintLoader.get();
         results = await eslint.lintFiles([absoluteTarget]);
       } catch (error) {
+        projectEslintLoader.invalidate();
         if (isNoConfigError(error)) {
           if (fallbackEnabled) {
-            const fallbackEslint = await createFallbackESLint(projectRoot);
-            const fallbackResults = await fallbackEslint.lintFiles([
-              absoluteTarget,
-            ]);
+            try {
+              const fallbackEslint = await getFallbackESLint();
+              const fallbackResults = await fallbackEslint.lintFiles([
+                absoluteTarget,
+              ]);
 
-            return toToolResult(
-              fallbackResults,
-              fallbackEslint,
-              "fallback",
-              projectRoot,
-              reportOptions,
-            );
+              return toToolResult(
+                fallbackResults,
+                fallbackEslint,
+                "fallback",
+                projectRoot,
+                reportOptions,
+              );
+            } catch (fallbackError) {
+              fallbackEslintPromise = undefined;
+              const message =
+                fallbackError instanceof Error
+                  ? fallbackError.message
+                  : "Unknown error";
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Failed to lint "${targetPath}" in fallback mode: ${message}`,
+                  },
+                ],
+              };
+            }
           }
 
           return {
@@ -846,7 +1002,18 @@ export function registerLintFile(
             content: [{ type: "text" as const, text: NO_CONFIG_MESSAGE }],
           };
         }
-        throw error;
+
+        const message =
+          error instanceof Error ? error.message : "Unknown error";
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: `Failed to lint "${targetPath}": ${message}`,
+            },
+          ],
+        };
       }
 
       return toToolResult(

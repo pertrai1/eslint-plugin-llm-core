@@ -85,7 +85,7 @@
     "@typescript-eslint/utils": "^8.74.0",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.15.0",
-    "eslint-config-prettier": "^10.0.0",
+    "eslint-config-prettier": "^10.1.9",
     "eslint-doc-generator": "^3.7.1",
     "eslint-plugin-eslint-plugin": "^7.6.2",
     "husky": "^9.0.0",

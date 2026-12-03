@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import {
   mkdir,
@@ -17,7 +17,10 @@ import {
   makeTestServer,
   type MakeTestServerOptions,
 } from "./helpers/make-test-server.js";
-import { splitRuleMessage } from "../src/tools/lint-file.js";
+import {
+  createCachedESLintLoader,
+  splitRuleMessage,
+} from "../src/tools/lint-file.js";
 
 /**
  * Integration tests for the lint_file tool (Task 3).
@@ -33,6 +36,8 @@ interface LintViolation {
   ruleId: string;
   line: number;
   column: number;
+  endLine?: number;
+  endColumn?: number;
   severity: number;
   message: string;
   guidanceId?: string;
@@ -1249,5 +1254,327 @@ describe("splitRuleMessage", () => {
       message: "Only one paragraph.",
       guidance: undefined,
     });
+  });
+});
+
+describe("lint_file operational and contract hardening", () => {
+  const REPO_ROOT = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../..",
+  );
+  const PLUGIN_DIST_URL = pathToFileURL(
+    path.join(REPO_ROOT, "packages/eslint-plugin/dist/index.js"),
+  ).href;
+
+  it("includes endLine and endColumn spans on violations and declares them in outputSchema", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "llmcore-mcp-spans-"));
+    try {
+      await writeFile(
+        path.join(dir, "sample.ts"),
+        "try {\n  run();\n} catch (error) {}\n",
+      );
+
+      const client = await connectClient({
+        projectRoot: dir,
+        fallbackEnabled: true,
+      });
+
+      const { tools } = await client.listTools();
+      const tool = tools.find((entry) => entry.name === "lint_file");
+      const violationProps = (
+        tool?.outputSchema as {
+          properties?: {
+            violations?: { items?: { properties?: Record<string, unknown> } };
+          };
+        }
+      )?.properties?.violations?.items?.properties;
+
+      expect(violationProps?.endLine).toMatchObject({ type: "integer" });
+      expect(violationProps?.endColumn).toMatchObject({ type: "integer" });
+
+      const result = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.ts" },
+      })) as LintToolResult;
+      const report = readReport(result);
+      const emptyCatch = report.violations.find(
+        (v) => v.ruleId === "llm-core/no-empty-catch",
+      );
+
+      expect(emptyCatch).toMatchObject({
+        line: 3,
+        column: 17,
+        endLine: 3,
+        endColumn: 19,
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects empty and whitespace-only paths without scanning projectRoot", async () => {
+    const client = await connectClient({ projectRoot: PROJECT_WITH_CONFIG });
+
+    for (const emptyPath of ["", "   "]) {
+      const result = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: emptyPath },
+      })) as LintToolResult;
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/non-empty/i);
+    }
+  });
+
+  it("allows valid in-root paths whose names start with two dots", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "llmcore-mcp-dotdot-"));
+    try {
+      const nestedDir = path.join(dir, "..configs");
+      await mkdir(nestedDir);
+      await writeFile(
+        path.join(nestedDir, "bad.ts"),
+        "try {\n  run();\n} catch (error) {}\n",
+      );
+
+      const client = await connectClient({
+        projectRoot: dir,
+        fallbackEnabled: true,
+      });
+      const result = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "..configs/bad.ts" },
+      })) as LintToolResult;
+
+      expect(result.isError).not.toBe(true);
+      const report = readReport(result);
+      expect(
+        report.violations.some((v) => v.ruleId === "llm-core/no-empty-catch"),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns an actionable error when the target path does not exist", async () => {
+    const client = await connectClient({ projectRoot: PROJECT_WITH_CONFIG });
+
+    const result = (await client.callTool({
+      name: "lint_file",
+      arguments: { path: "src/does-not-exist.ts" },
+    })) as LintToolResult;
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/not found/i);
+  });
+
+  it("returns an actionable error for a broken ESLint config and recovers after it is fixed", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "llmcore-mcp-broken-cfg-"));
+    try {
+      const configPath = path.join(dir, "eslint.config.mjs");
+      const filePath = path.join(dir, "sample.js");
+      await writeFile(configPath, 'throw new Error("broken config boom");\n');
+      await writeFile(filePath, "try {\n  run();\n} catch (error) {}\n");
+
+      const client = await connectClient({ projectRoot: dir });
+
+      const brokenResult = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(brokenResult.isError).toBe(true);
+      expect(brokenResult.content[0].text).toContain("broken config boom");
+
+      // Fix the config and confirm the next call succeeds on the same server.
+      await writeFile(
+        configPath,
+        [
+          `import plugin from ${JSON.stringify(PLUGIN_DIST_URL)};`,
+          "export default [",
+          "  {",
+          '    files: ["**/*.js"],',
+          '    plugins: { "llm-core": plugin },',
+          '    rules: { "llm-core/no-empty-catch": "error" },',
+          "  },",
+          "];",
+        ].join("\n"),
+      );
+
+      const fixedResult = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(fixedResult.isError).not.toBe(true);
+      const report = readReport(fixedResult);
+      expect(report.violationCount).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses the ESLint instance across source edits and invalidates when eslint.config changes", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "llmcore-mcp-cache-"));
+    try {
+      const counterFile = path.join(dir, "config-loads.txt");
+      const configPath = path.join(dir, "eslint.config.mjs");
+      const filePath = path.join(dir, "sample.js");
+
+      const makeConfig = (extraRule: string) =>
+        [
+          'import { appendFileSync } from "node:fs";',
+          `appendFileSync(${JSON.stringify(counterFile)}, "load\\n");`,
+          `import plugin from ${JSON.stringify(PLUGIN_DIST_URL)};`,
+          "export default [",
+          "  {",
+          '    files: ["**/*.js"],',
+          '    plugins: { "llm-core": plugin },',
+          "    rules: {",
+          '      "llm-core/no-empty-catch": "error",',
+          extraRule,
+          "    },",
+          "  },",
+          "];",
+        ].join("\n");
+
+      await writeFile(configPath, makeConfig(""));
+      await writeFile(filePath, "try {\n  run();\n} catch (error) {}\n");
+
+      const client = await connectClient({ projectRoot: dir });
+
+      // Call 1: loads config once and detects no-empty-catch.
+      const first = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(readReport(first).violationCount).toBe(1);
+      expect(
+        (await readFile(counterFile, "utf8")).trim().split("\n"),
+      ).toHaveLength(1);
+
+      // Call 2: edit source file only — cached ESLint instance is reused (load count stays 1).
+      await writeFile(
+        filePath,
+        "try {\n  run();\n} catch (error) {\n  throw error;\n}\nconsole.log('debug');\n",
+      );
+      const second = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(readReport(second).violationCount).toBe(0);
+      expect(
+        (await readFile(counterFile, "utf8")).trim().split("\n"),
+      ).toHaveLength(1);
+
+      // Call 3: edit eslint.config.mjs to enable no-debug-scaffolding — cache invalidates (load count becomes 2).
+      await writeFile(
+        configPath,
+        makeConfig('      "llm-core/no-debug-scaffolding": "error",'),
+      );
+      const third = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      const thirdReport = readReport(third);
+      expect(
+        thirdReport.violations.some(
+          (v) => v.ruleId === "llm-core/no-debug-scaffolding",
+        ),
+      ).toBe(true);
+      expect(
+        (await readFile(counterFile, "utf8")).trim().split("\n"),
+      ).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("detects when eslint.config is added or removed between calls", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "llmcore-mcp-cfg-toggle-"));
+    try {
+      const configPath = path.join(dir, "eslint.config.mjs");
+      const filePath = path.join(dir, "sample.js");
+      await writeFile(filePath, "try {\n  run();\n} catch (error) {}\n");
+
+      const client = await connectClient({
+        projectRoot: dir,
+        fallbackEnabled: true,
+      });
+
+      // Initially no project config -> fallback mode.
+      const fallbackResult = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(readReport(fallbackResult).source).toBe("fallback");
+
+      // Add a project config -> next call uses project-config.
+      await writeFile(
+        configPath,
+        [
+          `import plugin from ${JSON.stringify(PLUGIN_DIST_URL)};`,
+          "export default [",
+          "  {",
+          '    files: ["**/*.js"],',
+          '    plugins: { "llm-core": plugin },',
+          '    rules: { "llm-core/no-empty-catch": "error" },',
+          "  },",
+          "];",
+        ].join("\n"),
+      );
+      const projectResult = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(readReport(projectResult).source).toBe("project-config");
+
+      // Remove project config -> next call returns to fallback mode.
+      await rm(configPath);
+      const fallbackAgain = (await client.callTool({
+        name: "lint_file",
+        arguments: { path: "sample.js" },
+      })) as LintToolResult;
+      expect(readReport(fallbackAgain).source).toBe("fallback");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("caches ESLint instances while config and tsconfig are unchanged and invalidates on edits or errors", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "llmcore-mcp-loader-"));
+    try {
+      const configPath = path.join(dir, "eslint.config.mjs");
+      const tsconfigPath = path.join(dir, "tsconfig.json");
+      await writeFile(configPath, "export default [];\n");
+
+      let creations = 0;
+      const loader = createCachedESLintLoader(dir, async () => {
+        creations += 1;
+        return { id: creations };
+      });
+
+      const first = await loader.get();
+      const second = await loader.get();
+      expect(first).toBe(second);
+      expect(creations).toBe(1);
+
+      // Modifying eslint.config.mjs creates a new instance.
+      await writeFile(configPath, "export default [{}];\n");
+      const third = await loader.get();
+      expect(third).not.toBe(first);
+      expect(creations).toBe(2);
+
+      // Adding or modifying tsconfig.json creates a new instance.
+      await writeFile(tsconfigPath, '{"compilerOptions": {}}\n');
+      const fourth = await loader.get();
+      expect(fourth).not.toBe(third);
+      expect(creations).toBe(3);
+
+      // Explicit invalidation (used on lint error) drops the cached instance.
+      loader.invalidate();
+      const fifth = await loader.get();
+      expect(fifth).not.toBe(fourth);
+      expect(creations).toBe(4);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -25,6 +25,15 @@ describe("tooling scripts", () => {
     expect(packageJson.peerDependencies?.eslint).toBe("^10.11.0");
   });
 
+  it("preserves the supported TypeScript ESLint peer range during tooling updates", async () => {
+    const packageJson = await readPackageJson();
+
+    // Dev tools may move ahead without dropping support for pinned consumers.
+    expect(packageJson.peerDependencies?.["@typescript-eslint/utils"]).toBe(
+      "^8.72.2",
+    );
+  });
+
   it("normalizes generated eslint docs with Prettier", async () => {
     const packageJson = await readPackageJson();
     const updateDocsScript = packageJson.scripts?.["update:eslint-docs"];

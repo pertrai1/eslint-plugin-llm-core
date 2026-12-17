@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@typescript-eslint/parser": "^8.74.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "eslint": "^10.15.0",
     "eslint-plugin-llm-core": "0.38.0",
     "zod": "^4.6.7"

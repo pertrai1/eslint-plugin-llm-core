@@ -80,9 +80,9 @@
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.2.2",
     "@types/node": "^26.6.11",
-    "@typescript-eslint/parser": "^8.74.0",
-    "@typescript-eslint/rule-tester": "^8.74.0",
-    "@typescript-eslint/utils": "^8.74.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "@typescript-eslint/rule-tester": "^8.75.0",
+    "@typescript-eslint/utils": "^8.75.0",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.9",
@@ -93,7 +93,7 @@
     "prettier": "^3.10.3",
     "tsx": "^4.23.15",
     "typescript": "^6.0.2",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^5.0.5"
   }
 }

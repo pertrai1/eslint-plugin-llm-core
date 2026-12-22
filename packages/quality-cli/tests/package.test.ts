@@ -43,6 +43,14 @@ describe("quality CLI package metadata", () => {
     });
   });
 
+  it("declares the documented Node runtime support range", async () => {
+    const pkg = JSON.parse(await readFile(PACKAGE_JSON, "utf8")) as {
+      engines?: { node?: string };
+    };
+
+    expect(pkg.engines?.node).toBe("^20.19.0 || ^22.13.0 || >=24");
+  });
+
   it("ships CLI setup documentation", async () => {
     await expect(access(README, constants.R_OK)).resolves.toBeUndefined();
 

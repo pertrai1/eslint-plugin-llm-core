@@ -29,7 +29,7 @@
     "release": "npm run build && changeset publish"
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^1.20.0",
+    "@anthropic-ai/sdk": "^1.23.0",
     "@changesets/cli": "^3.1.0",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.2.2",
@@ -45,7 +45,7 @@
     "husky": "^9.0.0",
     "lint-staged": "^17.7.0",
     "prettier": "^3.10.3",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.0.5"
